@@ -1,8 +1,14 @@
-"""API inicial de telemetría con una lectura simulada de Po1."""
+"""API Flask de telemetría de S1/Po1."""
+
+import argparse
+import logging
+from importlib import import_module
+from pathlib import Path
+from threading import Event, Thread
 
 from flask import Flask, jsonify
 
-app = Flask(__name__)
+from persistencia import consultar_lectura, guardar_lectura, inicializar, registrar_fallo
 
 ESTADO_PRUEBA = {
     "device": "S1",
@@ -21,11 +27,82 @@ def calcular_estado(active_members, total_members):
     return "degraded"
 
 
-@app.get("/api/v1/status")
-def obtener_estado():
-    return jsonify(
-        **ESTADO_PRUEBA,
-        status=calcular_estado(
-            ESTADO_PRUEBA["active_members"], ESTADO_PRUEBA["total_members"]
-        ),
-    )
+def recolectar_una_vez(ruta, recolector):
+    try:
+        lectura = recolector()
+    except Exception as error:
+        registrar_fallo(ruta)
+        logging.warning("Falló el recolector (%s)", type(error).__name__)
+        return
+    try:
+        guardar_lectura(ruta, lectura)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        registrar_fallo(ruta)
+        logging.warning("Lectura rechazada (%s)", type(error).__name__)
+
+
+def crear_app(ruta):
+    app = Flask(__name__)
+    inicializar(ruta)
+
+    @app.get("/api/v1/status")
+    def obtener_estado():
+        lectura = consultar_lectura(ruta)
+        if lectura is None:
+            return jsonify(
+                device="S1", interface="Po1", active_members=None,
+                total_members=2, status="unknown", observed_at=None,
+            )
+        stale = lectura.pop("stale")
+        lectura["status"] = "stale" if stale else calcular_estado(
+            lectura["active_members"], lectura["total_members"]
+        )
+        return jsonify(lectura)
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=5000)
+    parser.add_argument("--db", type=Path)
+    parser.add_argument("--recolector", metavar="MODULO:FUNCION")
+    parser.add_argument("--intervalo", type=int, default=10)
+    args = parser.parse_args()
+    if args.intervalo < 1:
+        parser.error("--intervalo debe ser de al menos un segundo")
+
+    nombre_db = "laboratorio.sqlite3" if args.recolector else "simulacion.sqlite3"
+    ruta = args.db or Path(__file__).with_name(nombre_db)
+    app = crear_app(ruta)
+    if not args.recolector:
+        if consultar_lectura(ruta) is None:
+            guardar_lectura(ruta, ESTADO_PRUEBA)
+        app.run(host=args.host, port=args.port, threaded=True)
+        return
+
+    modulo, separador, funcion = args.recolector.partition(":")
+    if not separador or not modulo or not funcion:
+        parser.error("--recolector debe tener el formato MODULO:FUNCION")
+    recolector = getattr(import_module(modulo), funcion)
+    if not callable(recolector):
+        parser.error("--recolector debe referirse a una función")
+
+    detener = Event()
+
+    def recolectar_periodicamente():
+        while not detener.is_set():
+            recolectar_una_vez(ruta, recolector)
+            detener.wait(args.intervalo)
+
+    trabajador = Thread(target=recolectar_periodicamente, daemon=True)
+    trabajador.start()
+    try:
+        app.run(host=args.host, port=args.port, threaded=True)
+    finally:
+        detener.set()
+
+
+if __name__ == "__main__":
+    main()
