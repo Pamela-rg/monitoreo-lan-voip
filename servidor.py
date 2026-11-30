@@ -6,9 +6,16 @@ from importlib import import_module
 from pathlib import Path
 from threading import Event, Thread
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
-from persistencia import consultar_lectura, guardar_lectura, inicializar, registrar_fallo
+from persistencia import (
+    consultar_eventos,
+    consultar_lectura,
+    fecha_utc,
+    guardar_lectura,
+    inicializar,
+    registrar_fallo,
+)
 
 ESTADO_PRUEBA = {
     "device": "S1",
@@ -58,6 +65,25 @@ def crear_app(ruta):
             lectura["active_members"], lectura["total_members"]
         )
         return jsonify(lectura)
+
+    @app.get("/api/v1/events")
+    def obtener_eventos():
+        dispositivo = request.args.get("device")
+        fechas = {}
+        for filtro in ("from", "to"):
+            valor = request.args.get(filtro)
+            try:
+                fechas[filtro] = None if valor is None else fecha_utc(valor)
+            except (ValueError, OverflowError):
+                return jsonify(error=f"Fecha inválida en {filtro}. Use ISO 8601 con zona horaria."), 400
+
+        desde, hasta = fechas["from"], fechas["to"]
+        if desde is not None and hasta is not None and desde > hasta:
+            return jsonify(error="from debe ser anterior o igual a to."), 400
+        eventos = consultar_eventos(ruta, dispositivo, desde, hasta)
+        for evento in eventos:
+            evento["status"] = calcular_estado(evento["active_members"], evento["total_members"])
+        return jsonify(events=eventos)
 
     return app
 

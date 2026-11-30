@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 def fecha_utc(valor):
     """Devuelve UTC con precisión fija para ordenar fechas en SQLite."""
     if not isinstance(valor, str) or not re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})",
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
         valor,
     ):
         raise ValueError("Se requiere fecha ISO 8601 con zona horaria")
@@ -115,3 +115,22 @@ def consultar_lectura(ruta):
                FROM lectura_actual WHERE device = 'S1' AND interface = 'Po1'"""
         ).fetchone()
     return lectura_json(fila) if fila is not None else None
+
+
+def consultar_eventos(ruta, dispositivo, desde, hasta):
+    filtros = [
+        (condicion, valor)
+        for condicion, valor in (
+            ("device = ?", dispositivo),
+            ("observed_at >= ?", desde),
+            ("observed_at <= ?", hasta),
+        )
+        if valor is not None
+    ]
+    consulta = "SELECT device, interface, active_members, total_members, observed_at FROM eventos"
+    if filtros:
+        consulta += " WHERE " + " AND ".join(condicion for condicion, _ in filtros)
+    consulta += " ORDER BY observed_at, id"
+    with conexion(ruta) as db:
+        filas = db.execute(consulta, [valor for _, valor in filtros]).fetchall()
+    return [lectura_json(fila) for fila in filas]
