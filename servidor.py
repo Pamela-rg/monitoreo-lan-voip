@@ -1,7 +1,8 @@
-"""API Flask de telemetría de S1/Po1."""
+"""API Flask de telemetría LAN y VoIP."""
 
 import argparse
 import logging
+import os
 from importlib import import_module
 from pathlib import Path
 from threading import Event, Thread
@@ -48,9 +49,17 @@ def recolectar_una_vez(ruta, recolector):
         logging.warning("Lectura rechazada (%s)", type(error).__name__)
 
 
-def crear_app(ruta):
+def crear_app(ruta, voip=None):
     app = Flask(__name__)
     inicializar(ruta)
+
+    @app.get("/api/v1/calls")
+    def obtener_llamadas():
+        if voip is None:
+            return jsonify(service="asterisk", ami_connected=False,
+                           active_calls_count=0, active_calls=[], recent_calls=[],
+                           observed_at=None)
+        return jsonify(voip.obtener_estado_voip())
 
     @app.get("/api/v1/status")
     def obtener_estado():
@@ -101,26 +110,24 @@ def main():
     parser.add_argument("--db", type=Path)
     parser.add_argument("--recolector", metavar="MODULO:FUNCION")
     parser.add_argument("--intervalo", type=int, default=10)
+    parser.add_argument("--voip", action="store_true",
+                        help="Conectar a Asterisk con AMI_PASSWORD y opcionalmente AMI_HOST y AMI_USER")
     args = parser.parse_args()
     if args.intervalo < 1:
         parser.error("--intervalo debe ser de al menos un segundo")
 
     nombre_db = "laboratorio.sqlite3" if args.recolector else "simulacion.sqlite3"
     ruta = args.db or Path(__file__).with_name(nombre_db)
-    app = crear_app(ruta)
-    if not args.recolector:
-        if consultar_lectura(ruta) is None:
-            guardar_lectura(ruta, ESTADO_PRUEBA)
-        app.run(host=args.host, port=args.port, threaded=True)
-        return
+    voip = None
+    if args.voip:
+        password = os.getenv("AMI_PASSWORD")
+        if not password:
+            parser.error("--voip requiere la variable AMI_PASSWORD")
+        from recolector_voip import RecolectorVoIP
+        voip = RecolectorVoIP(host=os.getenv("AMI_HOST", "127.0.0.1"),
+                              usuario=os.getenv("AMI_USER", "monitor"), password=password)
 
-    modulo, separador, funcion = args.recolector.partition(":")
-    if not separador or not modulo or not funcion:
-        parser.error("--recolector debe tener el formato MODULO:FUNCION")
-    recolector = getattr(import_module(modulo), funcion)
-    if not callable(recolector):
-        parser.error("--recolector debe referirse a una función")
-
+    app = crear_app(ruta, voip)
     detener = Event()
 
     def recolectar_periodicamente():
@@ -128,12 +135,25 @@ def main():
             recolectar_una_vez(ruta, recolector)
             detener.wait(args.intervalo)
 
-    trabajador = Thread(target=recolectar_periodicamente, daemon=True)
-    trabajador.start()
+    if args.recolector:
+        modulo, separador, funcion = args.recolector.partition(":")
+        if not separador or not modulo or not funcion:
+            parser.error("--recolector debe tener el formato MODULO:FUNCION")
+        recolector = getattr(import_module(modulo), funcion)
+        if not callable(recolector):
+            parser.error("--recolector debe referirse a una función")
+        Thread(target=recolectar_periodicamente, daemon=True).start()
+    elif consultar_lectura(ruta) is None:
+        guardar_lectura(ruta, ESTADO_PRUEBA)
+
     try:
+        if voip is not None:
+            voip.iniciar()
         app.run(host=args.host, port=args.port, threaded=True)
     finally:
         detener.set()
+        if voip is not None:
+            voip.detener()
 
 
 if __name__ == "__main__":
