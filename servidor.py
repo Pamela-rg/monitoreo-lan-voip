@@ -56,14 +56,20 @@ def crear_app(ruta):
     def obtener_estado():
         lectura = consultar_lectura(ruta)
         if lectura is None:
-            return jsonify(
-                device="S1", interface="Po1", active_members=None,
-                total_members=2, status="unknown", observed_at=None,
+            lectura = {
+                "device": "S1",
+                "interface": "Po1",
+                "active_members": None,
+                "total_members": 2,
+                "status": "unknown",
+                "observed_at": None,
+            }
+        elif lectura.pop("stale"):
+            lectura["status"] = "stale"
+        else:
+            lectura["status"] = calcular_estado(
+                lectura["active_members"], lectura["total_members"]
             )
-        stale = lectura.pop("stale")
-        lectura["status"] = "stale" if stale else calcular_estado(
-            lectura["active_members"], lectura["total_members"]
-        )
         return jsonify(lectura)
 
     @app.get("/api/v1/events")
@@ -83,7 +89,7 @@ def crear_app(ruta):
         eventos = consultar_eventos(ruta, dispositivo, desde, hasta)
         for evento in eventos:
             evento["status"] = calcular_estado(evento["active_members"], evento["total_members"])
-        return jsonify(events=eventos)
+        return jsonify({"events": eventos})
 
     return app
 

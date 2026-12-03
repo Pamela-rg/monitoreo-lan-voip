@@ -118,19 +118,20 @@ def consultar_lectura(ruta):
 
 
 def consultar_eventos(ruta, dispositivo, desde, hasta):
-    filtros = [
-        (condicion, valor)
-        for condicion, valor in (
-            ("device = ?", dispositivo),
-            ("observed_at >= ?", desde),
-            ("observed_at <= ?", hasta),
-        )
-        if valor is not None
-    ]
+    condiciones = []
+    parametros = []
+    for condicion, valor in (
+        ("device = ?", dispositivo),
+        ("observed_at >= ?", desde),
+        ("observed_at <= ?", hasta),
+    ):
+        if valor is not None:
+            condiciones.append(condicion)
+            parametros.append(valor)
     consulta = "SELECT device, interface, active_members, total_members, observed_at FROM eventos"
-    if filtros:
-        consulta += " WHERE " + " AND ".join(condicion for condicion, _ in filtros)
+    if condiciones:
+        consulta += " WHERE " + " AND ".join(condiciones)
     consulta += " ORDER BY observed_at, id"
     with conexion(ruta) as db:
-        filas = db.execute(consulta, [valor for _, valor in filtros]).fetchall()
+        filas = db.execute(consulta, parametros).fetchall()
     return [lectura_json(fila) for fila in filas]
